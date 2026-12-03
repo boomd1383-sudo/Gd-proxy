@@ -1,51 +1,47 @@
-const http = require("http");
+const express = require("express");
+const app = express();
 
-const server = http.createServer(async (req, res) => {
+app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "*");
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 
-  if (req.method === "OPTIONS") {
-    res.writeHead(204);
-    return res.end();
-  }
+app.use(express.raw({ type: "*/*", limit: "10mb" }));
 
+app.all("*", async (req, res) => {
   try {
-    const rawUrl = req.url.slice(1);
-    const targetUrl = rawUrl.startsWith("http")
-      ? rawUrl
-      : decodeURIComponent(rawUrl.replace(/^(\?url=|proxy\/)/, ""));
+    let target = req.originalUrl.slice(1);
+    if (target.startsWith("?url=")) target = decodeURIComponent(target.slice(5));
+    if (target.startsWith("proxy/")) target = decodeURIComponent(target.slice(6));
 
-    if (!targetUrl.startsWith("http")) {
-      res.writeHead(200, { "Content-Type": "text/plain" });
-      return res.end("GD Proxy Running");
+    if (!target.startsWith("http://") && !target.startsWith("https://")) {
+      return res.status(200).send("GD Proxy Live");
     }
-
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length ? Buffer.concat(chunks) : undefined;
 
     const headers = { "User-Agent": "" };
     if (req.headers["content-type"]) {
       headers["Content-Type"] = req.headers["content-type"];
     }
 
-    const upstream = await fetch(targetUrl, {
+    const upstream = await fetch(target, {
       method: req.method,
       headers,
-      body: req.method === "POST" ? body : undefined,
+      body: req.method === "POST" && req.body?.length ? req.body : undefined,
+      redirect: "follow"
     });
 
-    const data = Buffer.from(await upstream.arrayBuffer());
-    res.writeHead(upstream.status, {
-      "Content-Type": upstream.headers.get("content-type") || "text/plain",
-      "Access-Control-Allow-Origin": "*",
-    });
-    res.end(data);
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    res.status(upstream.status);
+    const contentType = upstream.headers.get("content-type");
+    if (contentType) res.setHeader("Content-Type", contentType);
+    res.send(buffer);
   } catch (err) {
-    res.writeHead(502, { "Content-Type": "text/plain" });
-    res.end("Proxy Error: " + err.message);
+    res.status(502).send("Proxy error: " + err.message);
   }
 });
 
-server.listen(process.env.PORT || 3000);
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log("Listening on " + PORT));
